@@ -1,0 +1,143 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish,es-noquoting]{babel}
+\usepackage{geometry}
+\usepackage{array}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{hyperref}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage{xcolor}
+
+\geometry{margin=2.5cm}
+\setlist[itemize]{noitemsep, topsep=2pt}
+\titleformat{\section}{\large\bfseries}{\thesection.}{0.5em}{}
+\titleformat{\subsection}{\normalsize\bfseries}{\thesubsection.}{0.5em}{}
+
+\title{Documento de diseño del workflow\newline Titanic MLOps con Prefect y Weights \& Biases}
+\author{Proyecto de laboratorio}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+
+\section{Objetivo del diseño}
+
+Este documento describe el diseño del workflow desarrollado para el dataset del \textit{Titanic}. El objetivo funcional es entrenar un modelo de clasificación con trazabilidad completa, registrando en Weights \& Biases (W\&B) tanto el dataset de entrada como los artefactos intermedios y finales, incluyendo el modelo serializado, los scripts relevantes y los hiperparámetros utilizados.
+
+El diseño responde al enunciado del laboratorio, que solicita dos patrones de organización del proceso:
+
+\begin{itemize}
+    \item un único flujo completamente acoplado;
+    \item al menos dos flujos desacoplados, conectados mediante artefactos en W\&B.
+\end{itemize}
+
+\section{Criterios generales de división}
+
+La división del proceso en flujos y etapas se ha realizado siguiendo criterios de ingeniería de datos y MLOps:
+
+\begin{itemize}
+    \item \textbf{Dependencia funcional}: se separan tareas que dependen de los mismos datos o que pueden ejecutarse sin recalcular etapas anteriores.
+    \item \textbf{Responsabilidad única}: cada etapa realiza una transformación bien definida y acotada.
+    \item \textbf{Reutilización}: las etapas de preparación de datos se pueden reutilizar en varios entrenamientos.
+    \item \textbf{Trazabilidad}: cada etapa importante genera o consume artefactos versionados en W\&B.
+    \item \textbf{Mantenibilidad}: la separación facilita cambios futuros en preprocesado, entrenamiento o evaluación sin modificar todo el pipeline.
+    \item \textbf{Coste computacional}: en el patrón desacoplado, la preparación no se repite cuando solo se quiere volver a entrenar.
+\end{itemize}
+
+\section{Patrón 1: flujo completamente acoplado}
+
+En este patrón todo el proceso se ejecuta dentro de un único flujo orquestado por Prefect. El punto de partida es el dataset raw almacenado en W\&B y el punto final es el modelo entrenado, también registrado como artefacto.
+
+\subsection{Etapas del flujo acoplado}
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{0.20\textwidth} >{\raggedright\arraybackslash}p{0.32\textwidth} >{\raggedright\arraybackslash}p{0.38\textwidth}}
+\toprule
+\textbf{Etapa} & \textbf{Descripción} & \textbf{Criterio de separación} \\
+\midrule
+Descarga del dataset & Se recupera el artefacto raw desde W\&B y se carga en memoria. & Es la frontera de entrada del workflow y permite desacoplar la fuente de datos del cómputo local. \\
+\addlinespace
+Limpieza y feature engineering & Se imputan valores faltantes, se codifican variables categóricas y se generan variables derivadas como \textit{FamilySize} o \textit{IsAlone}. & Se agrupa toda la transformación determinista de datos antes del entrenamiento, porque depende solo del dataset raw. \\
+\addlinespace
+Separación train/test & Se divide el conjunto procesado en entrenamiento y prueba. & La partición debe ocurrir después del preprocesado para evitar fugas de información. \\
+\addlinespace
+Entrenamiento & Se ajusta el clasificador KNN con los datos de entrenamiento. & Es la etapa de aprendizaje y debe recibir únicamente datos ya preparados. \\
+\addlinespace
+Evaluación & Se calculan métricas sobre el conjunto de prueba. & Se separa del entrenamiento para conservar una medición objetiva del rendimiento. \\
+\addlinespace
+Registro del modelo & Se serializa el modelo y se sube como artefacto a W\&B. & El resultado final debe ser versionado para garantizar reproducibilidad y despliegue posterior. \\
+\bottomrule
+\end{longtable}
+
+\subsection{Justificación del acoplamiento}
+
+El acoplamiento es adecuado cuando el proceso se ejecuta de forma ocasional, el coste de recalcular el preprocesado es bajo y se desea máxima simplicidad operativa. En este caso, el flujo completo ofrece una visión lineal del ciclo de vida del modelo y reduce la complejidad de coordinación entre etapas.
+
+\section{Patrón 2: flujos desacoplados con artefactos}
+
+En este patrón el proceso se divide en dos flujos independientes, conectados mediante artefactos versionados en W\&B. La idea es separar la preparación de datos del entrenamiento para poder reusar el dataset procesado en múltiples ejecuciones del modelo.
+
+\subsection{Flujo 2A: preparación de datos}
+
+Este flujo descarga el dataset raw, ejecuta la limpieza y el feature engineering, y persiste el resultado como un nuevo artefacto.
+
+\begin{itemize}
+    \item Entrada: artefacto raw en W\&B.
+    \item Transformación: imputación, codificación y creación de variables derivadas.
+    \item Salida: artefacto \texttt{processed	extunderscore data} o equivalente.
+\end{itemize}
+
+\subsection{Flujo 2B: entrenamiento del modelo}
+
+Este flujo consume el artefacto procesado generado por el flujo anterior, divide los datos, entrena el modelo, evalúa el rendimiento y registra el artefacto del modelo.
+
+\begin{itemize}
+    \item Entrada: artefacto procesado en W\&B.
+    \item Transformación: split, entrenamiento y evaluación.
+    \item Salida: modelo serializado y métricas registradas en W\&B.
+\end{itemize}
+
+\subsection{Etapas y criterio de separación}
+
+\begin{longtable}{>{\raggedright\arraybackslash}p{0.18\textwidth} >{\raggedright\arraybackslash}p{0.34\textwidth} >{\raggedright\arraybackslash}p{0.40\textwidth}}
+\toprule
+\textbf{Flujo} & \textbf{Etapas} & \textbf{Criterio de división} \\
+\midrule
+Preparación de datos & Descarga del raw, limpieza, feature engineering y persistencia del procesado. & Se agrupan todas las tareas que producen un dataset estable y reutilizable. La salida es un artefacto independiente del entrenamiento. \\
+\addlinespace
+Entrenamiento & Descarga del procesado, split, entrenamiento, evaluación y registro del modelo. & Se separa porque el entrenamiento puede repetirse varias veces sobre el mismo dataset procesado sin volver a ejecutar la preparación. \\
+\bottomrule
+\end{longtable}
+
+\subsection{Ventajas del desacoplamiento}
+
+\begin{itemize}
+    \item Permite reentrenar modelos sin repetir el preprocesado.
+    \item Facilita comparar distintos hiperparámetros sobre el mismo dataset procesado.
+    \item Mejora la trazabilidad, ya que cada salida intermedia queda versionada como artefacto.
+    \item Reduce el tiempo total de iteración cuando solo cambia el modelo.
+\end{itemize}
+
+\section{Artefactos y trazabilidad}
+
+Para garantizar reproducibilidad, el diseño contempla los siguientes artefactos o registros en W\&B:
+
+\begin{itemize}
+    \item dataset raw de entrada;
+    \item dataset procesado, en el patrón desacoplado;
+    \item modelo entrenado serializado;
+    \item configuración e hiperparámetros del experimento;
+    \item scripts del flujo para poder auditar la ejecución.
+\end{itemize}
+
+Este enfoque permite reconstruir el ciclo de vida completo del experimento y asociar cada versión del modelo con la versión exacta del dataset y del preprocesado utilizado.
+
+\section{Conclusión}
+
+El diseño propuesto cumple el enunciado del laboratorio porque implementa dos patrones de workflow sobre Titanic: uno acoplado y otro desacoplado. La división en etapas responde a criterios de dependencia funcional, trazabilidad, reutilización y mantenibilidad. En el patrón acoplado prima la simplicidad, mientras que en el desacoplado prima la reutilización del preprocesado y la eficiencia en iteraciones de entrenamiento.
+
+\end{document}

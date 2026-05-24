@@ -1,0 +1,5 @@
+{
+    "project": "mlops-automation-2",
+    "artifact_name": "raw_data",
+    "artifact_type": "dataset"
+}

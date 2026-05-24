@@ -1,0 +1,23 @@
+{
+    "project": "mlops-automation-2",
+    "job_type": "model-train",
+    "artifact_name": "raw_data",
+    "artifact_version": "latest",
+    "dataset_filename": "titanic-dataset.csv",
+    "model_artifact_name": "knn",
+    "model_artifact_type": "model",
+    "features": [
+        "Pclass",
+        "Sex",
+        "Age",
+        "SibSp",
+        "Parch",
+        "Fare",
+        "Embarked"
+    ],
+    "target": "Survived",
+    "drop_columns": ["Id"],
+    "n_neighbors": 2,
+    "test_size": 0.3,
+    "random_state": 923462739
+}
